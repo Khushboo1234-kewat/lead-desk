@@ -79,8 +79,17 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(rows);
   });
 
+  function findScopedLead(idParam, user, columns = '*') {
+    const id = Number(idParam);
+    if (!Number.isInteger(id) || id <= 0) return null;
+    const scope = leadScope(user);
+    return db
+      .prepare(`SELECT ${columns} FROM leads WHERE leads.id = ? AND (${scope.where})`)
+      .get(id, ...scope.params) ?? null;
+  }
+
   app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
+    const lead = findScopedLead(req.params.id, req.user);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const notes = db
@@ -95,9 +104,9 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   });
 
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
-    const text = req.body?.text?.trim();
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
     if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
+    const lead = findScopedLead(req.params.id, req.user, 'leads.id');
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const result = db
