@@ -31,20 +31,42 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   // Public enquiry form.
   app.post('/api/leads', async (req, res) => {
     const { name, email, phone, message, team, submission_id } = req.body ?? {};
-    if (!name?.trim() || !email?.includes('@') || !message?.trim()) {
+    if (
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.includes('@') ||
+      typeof message !== 'string' ||
+      !message.trim()
+    ) {
       return res.status(400).json({ error: 'Name, a valid email and a message are required' });
     }
+    const leadName = name.trim();
+    const leadEmail = email.trim();
+    const leadMessage = message.trim();
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
+    const submissionId = typeof submission_id === 'string' && submission_id.trim() ? submission_id.trim() : null;
+
+    // Insert first with a unique constraint on submission_id so concurrent retries
+    // cannot both insert a lead or send duplicate thank-you emails.
+    const result = db
+      .prepare(
+        `INSERT INTO leads (name, email, phone, message, team, submission_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(submission_id) WHERE submission_id IS NOT NULL DO NOTHING`,
+      )
+      .run(leadName, leadEmail, phone ?? null, leadMessage, leadTeam, submissionId, clock().toISOString());
+
+    if (result.changes === 0) {
+      const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submissionId);
+      return res.status(200).json({ id: existing.id, duplicate: true });
+    }
 
     await mailer.send({
-      to: email,
+      to: leadEmail,
       subject: 'Thanks for your enquiry',
-      body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
+      body: `Hi ${leadName}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
-
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null, clock().toISOString());
 
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
